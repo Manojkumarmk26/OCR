@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+python-multipart
+easyocr
+opencv-python
+pillow
+pandas
+pymupdf
+python-docx
+openpyxl
+streamlit
+requests
+python-dotenv
+pydantic
+reportlab
