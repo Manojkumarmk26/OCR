@@ -209,7 +209,7 @@ elif page == "📊 View Results":
     st.markdown("## 📊 Extraction Results Overview")
 
     # METRIC CARDS
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
 
     with col1:
         st.markdown(f"""
@@ -238,6 +238,14 @@ elif page == "📊 View Results":
     with col4:
         st.markdown(f"""
             <div class='metric-card'>
+                <h3>Images</h3>
+                <p>{len(result.get('images', []))}</p>
+            </div>
+        """, unsafe_allow_html=True)
+
+    with col5:
+        st.markdown(f"""
+            <div class='metric-card'>
                 <h3>Processing (s)</h3>
                 <p>{result['processing_time']:.2f}</p>
             </div>
@@ -245,8 +253,8 @@ elif page == "📊 View Results":
 
     st.markdown("---")
 
-    # TABS: TEXT / TABLES / SUMMARY / DETAILS
-    tab1, tab2, tab3, tab4 = st.tabs(["📄 Text", "📊 Tables", "📝 Summary", "🔍 Details"])
+    # TABS: TEXT / TABLES / IMAGES / SUMMARY / DETAILS
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(["📄 Text", "📊 Tables", "🖼️ Images", "📝 Summary", "🔍 Details"])
 
     with tab1:
         st.markdown("### Extracted Text")
@@ -263,17 +271,51 @@ elif page == "📊 View Results":
             st.info("No tables detected.")
 
     with tab3:
+        st.markdown("### Detected Visual Elements")
+        images = result.get("images", [])
+        if images:
+            # Display images in a grid
+            for i, img_data in enumerate(images, start=1):
+                st.markdown(f"#### Element {i}: {img_data['image_type'].title()}")
+                
+                # Show metadata
+                col_a, col_b, col_c = st.columns(3)
+                with col_a:
+                    st.metric("Type", img_data['image_type'].title())
+                with col_b:
+                    st.metric("Position", f"({img_data['position']['x']}, {img_data['position']['y']})")
+                with col_c:
+                    st.metric("Confidence", f"{img_data['confidence']:.2f}")
+                
+                # Display the image
+                image_url = f"{API_URL}/api/images/{st.session_state.result_id}/{img_data['image_filename']}"
+                try:
+                    import requests
+                    response = requests.get(image_url)
+                    if response.status_code == 200:
+                        st.image(response.content, use_container_width=True)
+                    else:
+                        st.warning(f"Could not load image: {img_data['image_filename']}")
+                except Exception as e:
+                    st.error(f"Error loading image: {str(e)}")
+                
+                st.markdown("---")
+        else:
+            st.info("No visual elements detected in this document.")
+
+    with tab4:
         st.markdown("### Summary")
         st.markdown(f"""
             <div class='summary-box'>{result.get('summary', 'No summary available.')}</div>
         """, unsafe_allow_html=True)
 
-    with tab4:
+    with tab5:
         st.json({
             "filename": result["filename"],
             "processing_time": result["processing_time"],
             "word_count": len(result["text_content"].split()),
             "table_count": len(result["tables"]),
+            "image_count": len(result.get("images", [])),
             "timestamp": datetime.now().isoformat()
         })
 

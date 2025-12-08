@@ -8,11 +8,12 @@ import json
 from datetime import datetime
 import re  # NEW: for safe result_id generation
 
-from backend.config import UPLOAD_DIR, RESULTS_DIR, ALLOWED_EXTENSIONS
-from backend.models import ExtractionResult
+from backend.config import UPLOAD_DIR, RESULTS_DIR, IMAGES_DIR, ALLOWED_EXTENSIONS
+from backend.models import ExtractionResult, ImageElement
 from backend.ocr_processor import OCRProcessor
 from backend.table_extractor import TableExtractor
 from backend.text_processor import TextProcessor
+from backend.image_detector import ImageDetector
 
 app = FastAPI(title="DocVision API")
 
@@ -27,6 +28,7 @@ app.add_middleware(
 ocr_processor = OCRProcessor()
 table_extractor = TableExtractor()
 text_processor = TextProcessor()
+image_detector = ImageDetector()
 
 
 @app.post("/api/upload")
@@ -52,19 +54,41 @@ async def upload_document(file: UploadFile = File(...)):
         safe_id = re.sub(r'[^a-zA-Z0-9_]+', '_', original_stem)
         result_id = safe_id
 
-        # OCR extraction
+        # OCR extraction and image detection
+        detected_images = []
+        
         if file_ext == ".pdf":
-            text_content = ocr_processor.extract_text_from_pdf(file_path)
+            # For PDFs, save page images for visual element detection
+            text_content, page_images = ocr_processor.extract_text_from_pdf(
+                file_path, save_page_images=True, output_dir=UPLOAD_DIR
+            )
+            
+            # Detect visual elements from each PDF page
+            for page_num, page_image_path in enumerate(page_images, 1):
+                image_elements = image_detector.extract_from_pdf_page(
+                    page_image_path, IMAGES_DIR, result_id, page_num
+                )
+                detected_images.extend([ImageElement(**elem) for elem in image_elements])
+                
+                # Clean up page image after detection
+                page_image_path.unlink(missing_ok=True)
+                
         elif file_ext == ".docx":
             text_content = ocr_processor.extract_text_from_docx(file_path)
         else:
+            # For image files, detect visual elements
             text_content = ocr_processor.extract_text_from_image(file_path)
-
+            image_elements = image_detector.detect_visual_elements(
+                file_path, IMAGES_DIR, result_id
+            )
+            detected_images = [ImageElement(**elem) for elem in image_elements]
+        
+        # Clean extracted text
         text_content = text_processor.clean_text(text_content)
-
+        
         # Extract tables
         tables = table_extractor.extract_tables_from_image(file_path)
-
+        
         # Summary
         summary = text_processor.generate_summary(text_content)
 
@@ -74,6 +98,7 @@ async def upload_document(file: UploadFile = File(...)):
             filename=file.filename,
             text_content=text_content,
             tables=tables,
+            images=detected_images,
             summary=summary,
             processing_time=processing_time
         )
@@ -107,6 +132,7 @@ async def export_result(result_id: str, format: str):
 
         text = data["text_content"]
         summary = data.get("summary", "")
+        images = data.get("images", [])
 
         # ---------- TXT ----------
         if format == "txt":
@@ -156,7 +182,8 @@ async def export_result(result_id: str, format: str):
         elif format == "pdf":
             from reportlab.pdfgen import canvas
             from reportlab.lib.pagesizes import letter
-            from reportlab.lib.utils import simpleSplit
+            from reportlab.lib.utils import simpleSplit, ImageReader
+            from reportlab.lib.units import inch
 
             export_path = RESULTS_DIR / f"{result_id}.pdf"
             c = canvas.Canvas(str(export_path), pagesize=letter)
@@ -194,6 +221,49 @@ async def export_result(result_id: str, format: str):
                     c.drawString(40, y_position, wrapped_line)
                     y_position -= 12
 
+            # Add detected images
+            if images:
+                if y_position < 150:
+                    c.showPage()
+                    y_position = height - 50
+                
+                y_position -= 20
+                c.setFont("Helvetica-Bold", 12)
+                c.drawString(40, y_position, "DETECTED VISUAL ELEMENTS:")
+                y_position -= 20
+                
+                for img_data in images:
+                    img_path = Path(img_data["image_path"])
+                    if img_path.exists():
+                        # Check if we need a new page
+                        if y_position < 200:
+                            c.showPage()
+                            y_position = height - 50
+                        
+                        # Draw image caption
+                        c.setFont("Helvetica", 9)
+                        caption = f"{img_data['image_type'].title()} - Position: ({img_data['position']['x']}, {img_data['position']['y']})"
+                        c.drawString(40, y_position, caption)
+                        y_position -= 15
+                        
+                        # Draw the image (scale to fit)
+                        try:
+                            img = ImageReader(str(img_path))
+                            img_width = min(3 * inch, width - 80)
+                            img_height = img_width * 0.75  # Maintain aspect ratio
+                            
+                            if y_position - img_height < 50:
+                                c.showPage()
+                                y_position = height - 50
+                            
+                            c.drawImage(img, 40, y_position - img_height, 
+                                      width=img_width, height=img_height, 
+                                      preserveAspectRatio=True)
+                            y_position -= img_height + 20
+                        except Exception as e:
+                            logger.error(f"Error embedding image in PDF: {e}")
+                            y_position -= 10
+
             if y_position < 100:
                 c.showPage()
                 y_position = height - 50
@@ -225,6 +295,7 @@ async def export_result(result_id: str, format: str):
         # ---------- DOCX ----------
         elif format == "docx":
             from docx import Document
+            from docx.shared import Inches
 
             export_path = RESULTS_DIR / f"{result_id}.docx"
             doc = Document()
@@ -237,6 +308,23 @@ async def export_result(result_id: str, format: str):
             doc.add_heading("Extracted Text", level=1)
             for line in text.split("\n"):
                 doc.add_paragraph(line if line else "")
+
+            # Add detected images
+            if images:
+                doc.add_heading("Detected Visual Elements", level=1)
+                for img_data in images:
+                    img_path = Path(img_data["image_path"])
+                    if img_path.exists():
+                        try:
+                            # Add caption
+                            caption = f"{img_data['image_type'].title()} - Position: ({img_data['position']['x']}, {img_data['position']['y']})"
+                            doc.add_paragraph(caption, style='Caption')
+                            
+                            # Add image (scale to 4 inches width)
+                            doc.add_picture(str(img_path), width=Inches(4))
+                            doc.add_paragraph("")  # Add spacing
+                        except Exception as e:
+                            logger.error(f"Error embedding image in DOCX: {e}")
 
             doc.add_heading("Summary", level=1)
             doc.add_paragraph(summary)
@@ -267,6 +355,19 @@ async def get_result(result_id: str):
 
     except:
         raise HTTPException(status_code=404, detail="Result not found")
+
+
+@app.get("/api/images/{result_id}/{image_filename}")
+async def get_image(result_id: str, image_filename: str):
+    """Serve extracted image files"""
+    try:
+        image_path = IMAGES_DIR / image_filename
+        if not image_path.exists():
+            raise HTTPException(status_code=404, detail="Image not found")
+        
+        return FileResponse(image_path, media_type="image/png")
+    except Exception as e:
+        raise HTTPException(status_code=404, detail="Image not found")
 
 
 @app.get("/api/health")

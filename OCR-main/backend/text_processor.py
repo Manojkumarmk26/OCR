@@ -4,10 +4,17 @@ from typing import Dict, List
 class TextProcessor:
     @staticmethod
     def clean_text(text: str) -> str:
+        """Clean text while preserving structure"""
         if not text:
             return ""
+        # Split into lines and clean each line individually
         lines = text.split('\n')
-        cleaned = [re.sub(r'[ \t]+', ' ', line).strip() for line in lines if line.strip()]
+        cleaned = []
+        for line in lines:
+            # Remove excessive whitespace within line but keep structure
+            cleaned_line = re.sub(r'[ \t]+', ' ', line).strip()
+            cleaned.append(cleaned_line)
+        # Join lines, preserving empty lines for paragraph breaks
         return "\n".join(cleaned)
 
     @staticmethod
